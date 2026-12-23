@@ -1,8 +1,8 @@
 const mongoose = require('mongoose');
 
-// חשוב: את כתובת ה-DB שלך שמרי בתוך משתנה קבוע
-// כאן את צריכה לשים את הקישור המלא שלך, ולהחליף את ה-password בסיסמה האמיתית
-const MONGO_URI = 'mongodb+srv://t0548551464_db_user:9K5BdXU4cLcMJbNn@cluster0.kbsuw8s.mongodb.net/library-server';
+// הכתובת מגיעה מקובץ .env, ואם היא חסרה - מסד מקומי במחשב
+const MONGO_URI = process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/library-server';
+
 // יצירת פונקציית התחברות למסד הנתונים
 const connectDB = async () => {
     try {

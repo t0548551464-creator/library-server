@@ -1,5 +1,9 @@
 const multer = require('multer');
 const path = require('path');
+const fs = require('fs');
+
+// יוצר את תיקיית התמונות אם היא לא קיימת
+fs.mkdirSync('public/images', { recursive: true });
 
 // איפה לשמור ואיך לקרוא לקובץ
 const storage = multer.diskStorage({

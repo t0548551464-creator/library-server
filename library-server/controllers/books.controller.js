@@ -1,6 +1,9 @@
 const mongoose = require('mongoose');
 const Book = require('../models/book.model');
-const { users } = require('../db');
+const User = require('../models/user.model');
+
+const MAX_BOOKS = 3;    // כמה ספרים מותר למשתמש להחזיק בבת אחת
+const BORROW_DAYS = 14; // לכמה ימים משאילים ספר
 
 const httpError = (status, message) => {
   const error = new Error(message);
@@ -109,7 +112,7 @@ const updateBook = async (req, res, next) => {
   }
 
   try {
-    const book = await Book.findByIdAndUpdate(id, update, { new: true, runValidators: true });
+    const book = await Book.findByIdAndUpdate(id, update, { returnDocument: 'after', runValidators: true });
     if (!book) {
       return next(httpError(404, `Book ${id} not found`));
     }
@@ -119,26 +122,52 @@ const updateBook = async (req, res, next) => {
   }
 };
 
+const getBooksByCategory = async (req, res, next) => {
+  try {
+    const books = await Book.find({ categories: req.params.category });
+    res.json(books);
+  } catch (error) {
+    next(error);
+  }
+};
+
+// מסיר ספר מרשימת הספרים של מי שמחזיק בו כרגע
+const removeFromUser = async (bookId) => {
+  const user = await User.findOne({ 'borrowedBooks.bookId': bookId });
+  if (!user) return;
+  user.borrowedBooks = user.borrowedBooks.filter((b) => !b.bookId.equals(bookId));
+  await user.save();
+};
+
 const borrowBook = async (req, res, next) => {
   const { id } = req.params;
+  const { userId } = req.body || {};
+
   if (!mongoose.isValidObjectId(id)) {
     return next(httpError(400, `"${id}" is not a valid book code`));
   }
-
-  const userCode = Number(req.body?.userCode);
-  const user = users.find((u) => u.code === userCode);
-  if (!user) {
-    return next(httpError(404, `User ${req.body?.userCode} not found`));
+  if (!userId || !mongoose.isValidObjectId(userId)) {
+    return next(httpError(400, 'A valid userId is required'));
   }
 
   try {
+    // 1. האם המשתמש קיים, והאם מותר לו עוד ספר
+    const user = await User.findById(userId);
+    if (!user) {
+      return next(httpError(404, `User ${userId} not found`));
+    }
+    if (user.borrowedBooks.length >= MAX_BOOKS) {
+      return next(httpError(409, `A user can borrow up to ${MAX_BOOKS} books`));
+    }
+
+    // 2. סימון הספר כמושאל - רק אם הוא פנוי - והוספה להיסטוריה
     const book = await Book.findOneAndUpdate(
       { _id: id, isBorrowed: false },
       {
         $set: { isBorrowed: true },
-        $push: { borrows: { date: new Date(), userCode } }, 
+        $push: { borrows: { date: new Date(), userId } },
       },
-      { new: true }
+      { returnDocument: 'after' }
     );
 
     if (!book) {
@@ -149,7 +178,14 @@ const borrowBook = async (req, res, next) => {
       return next(httpError(409, `Book ${id} is already borrowed`));
     }
 
-    user.borrowedBooks.push(book.id);
+    // 3. הוספת הספר לרשימה של המשתמש
+    const returnDate = new Date();
+    returnDate.setDate(returnDate.getDate() + BORROW_DAYS);
+    await User.updateOne(
+      { _id: userId },
+      { $push: { borrowedBooks: { bookId: book._id, name: book.name, returnDate } } }
+    );
+
     res.json(book);
   } catch (error) {
     next(error);
@@ -166,7 +202,7 @@ const returnBook = async (req, res, next) => {
     const book = await Book.findOneAndUpdate(
       { _id: id, isBorrowed: true },
       { $set: { isBorrowed: false } },
-      { new: true }
+      { returnDocument: 'after' }
     );
 
     if (!book) {
@@ -177,11 +213,8 @@ const returnBook = async (req, res, next) => {
       return next(httpError(409, `Book ${id} is not borrowed`));
     }
 
-    const lastBorrow = book.borrows[book.borrows.length - 1];
-    const user = lastBorrow && users.find((u) => u.code === lastBorrow.userCode);
-    if (user) {
-      user.borrowedBooks = user.borrowedBooks.filter((code) => code !== book.id);
-    }
+    // הסרת הספר מהרשימה של מי שהחזיק בו. ההיסטוריה בספר נשארת
+    await removeFromUser(book._id);
 
     res.json(book);
   } catch (error) {
@@ -201,11 +234,29 @@ const deleteBook = async (req, res, next) => {
       return next(httpError(404, `Book ${id} not found`));
     }
 
-    users.forEach((user) => {
-      user.borrowedBooks = user.borrowedBooks.filter((code) => code !== book.id);
-    });
+    await removeFromUser(book._id);
 
     res.json({ message: `Book ${id} deleted`, book });
+  } catch (error) {
+    next(error);
+  }
+};
+
+const uploadBookImage = async (req, res, next) => {
+  if (!req.file) {
+    return next(httpError(400, 'לא נשלח קובץ'));
+  }
+
+  try {
+    const book = await Book.findByIdAndUpdate(
+      req.params.id,
+      { $set: { image: `/images/${req.file.filename}` } },
+      { returnDocument: 'after' }
+    );
+    if (!book) {
+      return next(httpError(404, `Book ${req.params.id} not found`));
+    }
+    res.json(book);
   } catch (error) {
     next(error);
   }
@@ -214,9 +265,11 @@ const deleteBook = async (req, res, next) => {
 module.exports = {
   getAllBooks,
   getBookById,
+  getBooksByCategory,
   addBook,
   updateBook,
   borrowBook,
   returnBook,
   deleteBook,
+  uploadBookImage,
 };
